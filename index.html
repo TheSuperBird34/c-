@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>CPRecommender - Phân tích & Gợi ý Codeforces</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen font-sans">
+<div class="max-w-5xl mx-auto p-6">
+  <header class="text-center mb-8">
+    <h1 class="text-3xl font-bold text-cyan-400">CPRecommender</h1>
+    <p class="text-slate-400 mt-1">Đánh giá điểm yếu thuật toán và đề xuất bài tập Codeforces (C++ Backend)</p>
+  </header>
+
+  <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 flex flex-col md:flex-row gap-4 mb-6">
+    <input id="handleInput" type="text" placeholder="Handle Codeforces (VD: tourist)" maxlength="24"
+           class="flex-1 bg-slate-900 border border-slate-600 rounded-lg px-4 py-2.5 focus:outline-none focus:border-cyan-400">
+    <input id="ratingInput" type="number" min="0" max="4000" placeholder="Rating (để trống = lấy từ Codeforces)"
+           class="w-full md:w-72 bg-slate-900 border border-slate-600 rounded-lg px-4 py-2.5 focus:outline-none focus:border-cyan-400">
+    <button id="btnAnalyze" class="bg-cyan-500 hover:bg-cyan-600 text-slate-950 font-semibold px-6 py-2.5 rounded-lg transition disabled:opacity-50">
+      Phân tích
+    </button>
+  </div>
+
+  <div id="statusMsg" class="text-center text-amber-400 mb-6 hidden"></div>
+
+  <div id="resultArea" class="hidden space-y-6">
+    <p id="summary" class="text-sm text-slate-400 text-center"></p>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+        <h2 class="text-xl font-semibold text-rose-400 mb-1">Top 5 mảng yếu nhất</h2>
+        <p class="text-xs text-slate-500 mb-4">Bấm vào một mảng để xem bài đề xuất cho mảng đó.</p>
+        <div id="weakList" class="space-y-3"></div>
+      </div>
+      <div class="bg-slate-800 p-6 rounded-xl border border-slate-700 flex flex-col justify-center">
+        <h2 class="text-xl font-semibold text-cyan-400 mb-4">Điểm yếu theo chủ đề</h2>
+        <canvas id="weakChart"></canvas>
+      </div>
+    </div>
+
+    <div class="bg-slate-800 p-6 rounded-xl border border-slate-700">
+      <h2 id="recTitle" class="text-xl font-semibold text-emerald-400 mb-4"></h2>
+      <div id="recList" class="grid grid-cols-1 md:grid-cols-2 gap-4"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g,
+  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeUrl = u => /^https:\/\/codeforces\.com\//.test(u) ? u : '#';
+const SOURCE = { user: 'bạn nhập', codeforces: 'lấy từ Codeforces', default: 'mặc định, tài khoản chưa có rating' };
+let chart = null, data = null;
+
+function showStatus(msg) {
+  $('statusMsg').textContent = msg;
+  $('statusMsg').classList.remove('hidden');
+}
+
+async function analyze() {
+  const handle = $('handleInput').value.trim();
+  const rating = $('ratingInput').value.trim();
+  if (!handle) { showStatus('Hãy nhập handle Codeforces.'); return; }
+
+  const btn = $('btnAnalyze');
+  btn.disabled = true;
+  showStatus('Đang tải và phân tích dữ liệu từ Codeforces...');
+  $('resultArea').classList.add('hidden');
+
+  try {
+    // Chỉ gửi rating khi người dùng nhập; để trống thì server tự lấy từ Codeforces
+    let url = '/api/analyze?handle=' + encodeURIComponent(handle);
+    if (rating) url += '&rating=' + encodeURIComponent(rating);
+    const res = await fetch(url);
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body) {
+      showStatus((body && body.error) || 'Máy chủ lỗi (HTTP ' + res.status + ').');
+      return;
+    }
+    data = body;
+    render();
+  } catch (e) {
+    showStatus('Không kết nối được tới backend C++. Hãy kiểm tra web_app.exe còn chạy không.');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function render() {
+  $('statusMsg').classList.add('hidden');
+  $('resultArea').classList.remove('hidden');
+  const t = data.timing || {};
+  $('summary').textContent =
+    `${data.handle}: ${data.solvedCount} bài đã giải. Trình độ R = ${data.rating} (${SOURCE[data.ratingSource] || data.ratingSource}). ` +
+    `Tải dữ liệu ${t.fetchMs} ms, tính toán ${t.computeMs} ms.`;
+
+  $('weakList').innerHTML = data.weakTags.map((w, i) => `
+    <div data-tag="${esc(w.tag)}" class="tag-card cursor-pointer bg-slate-900/80 p-3 rounded-lg border border-slate-700 hover:border-rose-400 transition">
+      <div class="flex justify-between items-center">
+        <span class="font-bold text-rose-400">#${i + 1} ${esc(w.tag)}</span>
+        <span class="bg-rose-500/20 text-rose-300 px-3 py-1 rounded-full text-sm font-semibold">${esc(w.score)} đ</span>
+      </div>
+      <div class="text-xs text-slate-400 mt-1">
+        Đã giải ${esc(w.solved)}/${esc(w.total)} · Rating TB ${esc(w.avgRating)} · Nộp lỗi ${esc(w.wrong)} lần
+      </div>
+      <div class="text-xs text-slate-500 mt-1">
+        Thiếu hụt ${esc(w.gap)} · Tỷ lệ lỗi ${esc(w.fail)} · Chênh trình độ ${esc(w.level)}
+      </div>
+    </div>`).join('');
+
+  if (chart) chart.destroy();
+  chart = new Chart($('weakChart').getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels: data.weakTags.map(w => w.tag),
+      datasets: [{ label: 'Điểm yếu (0-100)', data: data.weakTags.map(w => w.score),
+                   backgroundColor: [], borderColor: 'rgb(244, 63, 94)', borderWidth: 1 }]
+    },
+    options: {
+      onClick: (_, els) => { if (els.length) select(data.weakTags[els[0].index].tag); },
+      scales: {
+        y: { beginAtZero: true, max: 100, grid: { color: '#334155' }, ticks: { color: '#94a3b8' } },
+        x: { grid: { display: false }, ticks: { color: '#94a3b8' } }
+      },
+      plugins: { legend: { labels: { color: '#e2e8f0' } } }
+    }
+  });
+  select(data.weakTags.length ? data.weakTags[0].tag : null);
+}
+
+function select(tag) {
+  document.querySelectorAll('.tag-card').forEach(el => {
+    const on = el.dataset.tag === tag;
+    el.classList.toggle('ring-2', on);
+    el.classList.toggle('ring-cyan-400', on);
+  });
+  chart.data.datasets[0].backgroundColor =
+    data.weakTags.map(w => w.tag === tag ? 'rgba(34, 211, 238, 0.8)' : 'rgba(244, 63, 94, 0.7)');
+  chart.update();
+
+  const list = (data.recommendations && data.recommendations[tag]) || [];
+  $('recTitle').textContent = tag ? `Bài đề xuất cho mảng: ${tag}` : '';
+  $('recList').innerHTML = list.length ? list.map(p => `
+    <a href="${esc(safeUrl(p.url))}" target="_blank" rel="noopener noreferrer"
+       class="block bg-slate-900 hover:bg-slate-700/70 p-4 rounded-lg border border-slate-700 transition">
+      <div class="flex justify-between items-center gap-2">
+        <span class="font-bold text-cyan-400">[${esc(p.id)}] ${esc(p.name)}</span>
+        <span class="bg-emerald-500/20 text-emerald-300 px-2.5 py-0.5 rounded text-xs font-semibold whitespace-nowrap">Rating ${esc(p.rating)}</span>
+      </div>
+      <p class="text-xs text-slate-400 mt-2">Mở đề bài trên Codeforces</p>
+    </a>`).join('')
+    : '<p class="text-slate-400 text-sm">Không còn bài chưa giải nào trong vùng rating phù hợp cho mảng này.</p>';
+}
+
+$('weakList').addEventListener('click', e => {
+  const card = e.target.closest('.tag-card');
+  if (card) select(card.dataset.tag);
+});
+$('btnAnalyze').addEventListener('click', analyze);
+['handleInput', 'ratingInput'].forEach(id =>
+  $(id).addEventListener('keydown', e => { if (e.key === 'Enter') analyze(); }));
+</script>
+</body>
+</html>
